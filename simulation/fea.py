@@ -18,7 +18,7 @@ from simulation.material import PLA
 
 
 def clean_force_displacement(force_disp: list,
-                              n_sigma: float = 4.0,
+                              n_sigma: float = 6.0,
                               window: int = 6,
                               min_points: int = 4) -> list:
     """Remove non-physical spikes from a force-displacement curve.
@@ -64,7 +64,7 @@ def clean_force_displacement(force_disp: list,
                 break
         else:
             # Very low variance — use ratio check as fallback
-            if mean_f > 1.0 and force > mean_f * 5.0:
+            if mean_f > 1.0 and force > mean_f * 8.0:
                 break
 
         # Detect sudden drops to near-zero (element death artifacts)
@@ -617,9 +617,9 @@ class PyMAPDLFEA:
                 is_spike = False
                 if std_f > 1.0:
                     z = abs(reaction_force - mean_f) / std_f
-                    if z > 4.0:
+                    if z > 6.0:
                         is_spike = True
-                elif mean_f > 1.0 and reaction_force > mean_f * 5.0:
+                elif mean_f > 1.0 and reaction_force > mean_f * 8.0:
                     is_spike = True
                 if mean_f > 100.0 and reaction_force < mean_f * 0.05:
                     is_spike = True

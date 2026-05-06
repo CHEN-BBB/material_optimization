@@ -48,7 +48,7 @@ COMPRESSIVE_STRENGTH = 48.0  # MPa
 # === Simulation ===
 COMPRESSION_SPEED = 1.0    # mm/s
 MAX_DISPLACEMENT = RVE_SIZE * 0.5  # max compression = 50% of height
-N_SUBSTEPS = 50            # loading substeps
+N_SUBSTEPS = 80            # loading substeps
 
 # === Dataset ===
 DEFAULT_N_SAMPLES = 1500
