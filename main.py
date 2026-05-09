@@ -22,7 +22,7 @@ from config import (N_VERTICES, RVE_SIZE, TRUSS_DIAMETER,
                      DEFAULT_N_SAMPLES, VIS_DIR, MODEL_DIR, DATA_DIR, DEVICE)
 from data.rve import VERTICES, ELEMENTS, ELEMENT_LENGTHS, N_ELEMENTS
 from data.fingerprint import (encode_fingerprint, decode_fingerprint,
-                                random_fingerprint, is_valid_structure)
+                                random_fingerprint_symmetric)
 from data.dataset import (generate_dataset, load_dataset, split_dataset,
                            get_features_targets)
 from simulation.compression import run_compression_test
@@ -108,7 +108,6 @@ def cmd_train_forward(args):
         gpr.fit(X_train, y_train, verbose=True)
         metrics = gpr.get_metrics(X_test, y_test)
         gpr.save()
-        histories['GPR'] = {}
         all_metrics['GPR'] = metrics
         print(f"  GPR Test R2: mass={metrics['mass']['r2']:.4f}, "
               f"strength={metrics['compressive_strength']['r2']:.4f}")
@@ -171,7 +170,13 @@ def cmd_train_inverse(args):
         print("\n" + "=" * 40)
         print("Training CGAN (WGAN-GP)...")
         from models.inverse.cgan import CGANTrainer
-        cgan = CGANTrainer()
+        mlp_path = str(MODEL_DIR / "mlp_forward.pt")
+        cgan = CGANTrainer(
+            mlp_path=mlp_path,
+            strength_weight=args.strength_weight,
+            density_weight=args.density_weight,
+            connectivity_weight=args.connectivity_weight,
+        )
         hist = cgan.fit(X_train, y_train, n_epochs=args.epochs, verbose=True)
         cgan.save()
         histories['CGAN'] = hist
@@ -219,38 +224,23 @@ def cmd_generate_designs(args):
 
     generated = {}
 
-    # CGAN
-    cgan_path = str(MODEL_DIR / "cgan.pt")
-    if os.path.exists(cgan_path):
-        print("\nGenerating with CGAN...")
-        from models.inverse.cgan import CGANTrainer
-        cgan = CGANTrainer()
-        cgan.load(cgan_path)
-        fps = cgan.generate(np.tile(target, (n_gen, 1)))
-        generated['CGAN'] = fps
-        print(f"  Generated {len(fps)} designs")
-
-    # CVAE
-    cvae_path = str(MODEL_DIR / "cvae.pt")
-    if os.path.exists(cvae_path):
-        print("\nGenerating with CVAE...")
-        from models.inverse.cvae import CVAETrainer
-        cvae = CVAETrainer()
-        cvae.load(cvae_path)
-        fps = cvae.generate(np.tile(target, (n_gen, 1)))
-        generated['CVAE'] = fps
-        print(f"  Generated {len(fps)} designs")
-
-    # Diffusion
-    diff_path = str(MODEL_DIR / "diffusion.pt")
-    if os.path.exists(diff_path):
-        print("\nGenerating with Diffusion...")
-        from models.inverse.diffusion import DiffusionTrainer
-        diff = DiffusionTrainer()
-        diff.load(diff_path)
-        fps = diff.generate(np.tile(target, (n_gen, 1)))
-        generated['Diffusion'] = fps
-        print(f"  Generated {len(fps)} designs")
+    model_map = {
+        'cgan': ('CGAN', 'models.inverse.cgan', 'CGANTrainer', 'cgan.pt'),
+        'cvae': ('CVAE', 'models.inverse.cvae', 'CVAETrainer', 'cvae.pt'),
+        'diffusion': ('Diffusion', 'models.inverse.diffusion', 'DiffusionTrainer', 'diffusion.pt'),
+    }
+    for key in args.model:
+        name, mod_path, cls_name, file_name = model_map[key]
+        model_file = str(MODEL_DIR / file_name)
+        if os.path.exists(model_file):
+            print(f"\nGenerating with {name}...")
+            mod = __import__(mod_path, fromlist=[cls_name])
+            cls = getattr(mod, cls_name)
+            model = cls()
+            model.load(model_file)
+            fps = model.generate(np.tile(target, (n_gen, 1)))
+            generated[name] = fps
+            print(f"  Generated {len(fps)} designs")
 
     if not generated:
         print("No trained inverse models found. Run 'train-inverse' first.")
@@ -283,6 +273,17 @@ def cmd_generate_designs(args):
     plot_inverse_model_comparison(generated, valid_ratios,
                                    save_path=str(VIS_DIR / "inverse_comparison.png"))
 
+    # --- Comprehensive Evaluation ---
+    try:
+        from evaluation.generator_eval import GeneratorEvaluator
+        evaluator = GeneratorEvaluator()
+        results = evaluator.evaluate_all(generated, target)
+        evaluator.print_report(results)
+        evaluator.save_results(results, str(VIS_DIR))
+    except FileNotFoundError as e:
+        print(f"\n  Evaluation skipped: {e}")
+        print("  (Ensure MLP forward model is trained)")
+
     # Save generated designs
     for name, fps in generated.items():
         save_path = str(DATA_DIR / f"generated_{name.lower()}.csv")
@@ -291,14 +292,74 @@ def cmd_generate_designs(args):
         print(f"\n  Saved {name} designs to {save_path}")
 
 
+def cmd_evaluate(args):
+    """Comprehensive evaluation of generated designs."""
+    from evaluation.generator_eval import GeneratorEvaluator
+
+    target = np.array([[args.target_mass, args.target_strength]])
+    n_gen = args.n_generate
+
+    evaluator = GeneratorEvaluator()
+
+    # Generate designs for each model
+    generated = {}
+    model_map = {
+        'cgan': ('CGAN', 'models.inverse.cgan', 'CGANTrainer', 'cgan.pt'),
+        'cvae': ('CVAE', 'models.inverse.cvae', 'CVAETrainer', 'cvae.pt'),
+        'diffusion': ('Diffusion', 'models.inverse.diffusion', 'DiffusionTrainer', 'diffusion.pt'),
+    }
+    for key in args.model:
+        name, mod_path, cls_name, file_name = model_map[key]
+        model_file = str(MODEL_DIR / file_name)
+        if os.path.exists(model_file):
+            mod = __import__(mod_path, fromlist=[cls_name])
+            cls = getattr(mod, cls_name)
+            model = cls()
+            model.load(model_file)
+            fps = model.generate(np.tile(target, (n_gen, 1)))
+            generated[name] = fps
+            print(f"  Generated {len(fps)} designs with {name}")
+
+    if not generated:
+        print("No trained models found. Run 'train-inverse' and 'generate-designs' first.")
+        return
+
+    # Basic evaluation
+    results = evaluator.evaluate_all(generated, target)
+    evaluator.print_report(results)
+
+    # Generalization test
+    if args.generalization:
+        conditions = evaluator.generate_test_conditions(n_conditions=args.n_conditions)
+        print("\n  Generalization test conditions:")
+        for m, s in conditions:
+            in_dist = evaluator._is_in_distribution(m, s)
+            print(f"    mass={m:.6f} kg, strength={s:.1f} MPa "
+                  f"({'in-dist' if in_dist else 'out-of-dist'})")
+
+        gen_results = evaluator.evaluate_all(
+            generated, target,
+            generalization_conditions=conditions,
+            n_per_condition=n_gen)
+        evaluator.print_generalization_report(gen_results.get('_generalization', []))
+
+        # Plot generalization
+        from visualization.evaluation import plot_generalization
+        plot_generalization(gen_results.get('_generalization', []),
+                            save_path=str(VIS_DIR / "eval_generalization.png"))
+
+    evaluator.save_results(results, str(VIS_DIR))
+    print(f"\n  Results saved to {VIS_DIR}")
+
+
 def cmd_visualize(args):
     """Generate all visualizations."""
     from visualization.lattice_3d import visualize_lattice
 
-    # Visualize a few example lattices
+    # Visualize a few symmetric example lattices
     print("Generating example lattice visualizations...")
     for i in range(3):
-        fp = random_fingerprint((10, 30))
+        fp = random_fingerprint_symmetric((15, 50))
         save_path = str(VIS_DIR / f"example_lattice_{i+1}.png")
         try:
             visualize_lattice(fp, title=f"Example Lattice {i+1}",
@@ -313,9 +374,19 @@ def cmd_visualize(args):
         print("\nGenerating dataset distribution plots...")
         df = load_dataset(dataset_path)
         from visualization.results import plot_property_distribution
+        from config import RVE_SIZE, DENSITY
         props = df[['mass', 'compressive_strength']].values
+
+        fp_cols = [c for c in df.columns if c.startswith('elem_')]
+        n_elem = df[fp_cols].to_numpy(dtype=float).sum(axis=1)
+        vol = RVE_SIZE ** 3
+        max_mass = vol * DENSITY
+        rel_dens = df['mass'].to_numpy(dtype=float) / max_mass
+
         plot_property_distribution(props,
-                                    save_path=str(VIS_DIR / "property_distribution.png"))
+                                    save_path=str(VIS_DIR / "property_distribution.png"),
+                                    n_elements=n_elem,
+                                    rel_density=rel_dens)
 
     print("\nVisualization complete. Check output/visualization/")
 
@@ -327,7 +398,7 @@ def cmd_pipeline(args):
     print("=" * 60)
 
     # Step 1: Generate dataset
-    print("\n[Step 1/4] Generating dataset...")
+    print("\n[Step 1/5] Generating dataset...")
     args_gen = argparse.Namespace(
         n_samples=args.n_samples,
         min_elements=5, max_elements=60,
@@ -336,7 +407,7 @@ def cmd_pipeline(args):
     cmd_generate(args_gen)
 
     # Step 2: Train forward models
-    print("\n[Step 2/4] Training forward models...")
+    print("\n[Step 2/5] Training forward models...")
     args_fwd = argparse.Namespace(
         data=None, models=['mlp', 'gpr', 'gnn'],
         epochs=args.epochs
@@ -344,20 +415,33 @@ def cmd_pipeline(args):
     cmd_train_forward(args_fwd)
 
     # Step 3: Train inverse models
-    print("\n[Step 3/4] Training inverse models...")
+    print("\n[Step 3/5] Training inverse models...")
     args_inv = argparse.Namespace(
         data=None, models=['cgan', 'cvae', 'diffusion'],
-        epochs=args.epochs
+        epochs=args.epochs,
+        strength_weight=5.0,
+        density_weight=2.0,
+        connectivity_weight=1.0,
     )
     cmd_train_inverse(args_inv)
 
     # Step 4: Generate designs
-    print("\n[Step 4/4] Generating new designs...")
+    print("\n[Step 4/5] Generating new designs...")
     args_gen_d = argparse.Namespace(
-        target_mass=0.005, target_strength=30.0,
+        model=['cgan', 'cvae', 'diffusion'],
+        target_mass=0.001, target_strength=1.0,
         n_generate=100
     )
     cmd_generate_designs(args_gen_d)
+
+    # Step 5: Evaluate
+    print("\n[Step 5/5] Evaluating generated designs...")
+    args_eval = argparse.Namespace(
+        model=['cgan', 'cvae', 'diffusion'],
+        target_mass=0.001, target_strength=1.0,
+        n_generate=100, generalization=True, n_conditions=8
+    )
+    cmd_evaluate(args_eval)
 
     print("\n" + "=" * 60)
     print("Pipeline complete!")
@@ -398,12 +482,31 @@ def main():
     p_inv.add_argument('--models', nargs='+', default=['cgan', 'cvae', 'diffusion'],
                         choices=['cgan', 'cvae', 'diffusion'])
     p_inv.add_argument('--epochs', type=int, default=200)
+    p_inv.add_argument('--strength-weight', type=float, default=5.0,
+                        help='Weight for frozen MLP strength prediction loss')
+    p_inv.add_argument('--density-weight', type=float, default=3.0,
+                        help='Weight for explicit density loss')
+    p_inv.add_argument('--connectivity-weight', type=float, default=1.0,
+                        help='Weight for differentiable connectivity loss')
 
     # generate-designs
     p_gd = subparsers.add_parser('generate-designs', help='Generate new designs')
-    p_gd.add_argument('--target-mass', type=float, default=0.005)
-    p_gd.add_argument('--target-strength', type=float, default=30.0)
+    p_gd.add_argument('--model', nargs='+', default=['cgan', 'cvae', 'diffusion'],
+                        choices=['cgan', 'cvae', 'diffusion'])
+    p_gd.add_argument('--target-mass', type=float, default=0.001)
+    p_gd.add_argument('--target-strength', type=float, default=1.0)
     p_gd.add_argument('--n-generate', type=int, default=100)
+
+    # evaluate
+    p_eval = subparsers.add_parser('evaluate', help='Evaluate generated designs')
+    p_eval.add_argument('--model', nargs='+', default=['cgan', 'cvae', 'diffusion'],
+                        choices=['cgan', 'cvae', 'diffusion'])
+    p_eval.add_argument('--target-mass', type=float, default=0.001)
+    p_eval.add_argument('--target-strength', type=float, default=1.0)
+    p_eval.add_argument('--n-generate', type=int, default=100)
+    p_eval.add_argument('--generalization', action='store_true',
+                        help='Run generalization test across multiple conditions')
+    p_eval.add_argument('--n-conditions', type=int, default=8)
 
     # visualize
     subparsers.add_parser('visualize', help='Generate visualizations')
@@ -425,6 +528,7 @@ def main():
         'train-forward': cmd_train_forward,
         'train-inverse': cmd_train_inverse,
         'generate-designs': cmd_generate_designs,
+        'evaluate': cmd_evaluate,
         'visualize': cmd_visualize,
         'pipeline': cmd_pipeline,
     }

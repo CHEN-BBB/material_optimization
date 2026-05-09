@@ -59,6 +59,7 @@ TEST_RATIO = 0.15
 # === ML Training ===
 BATCH_SIZE = 64
 LEARNING_RATE = 1e-3
+CGAN_LR = 1e-4              # lower LR for GAN training stability
 N_EPOCHS = 200
 LATENT_DIM = 64            # latent space dimension for generative models
 DEVICE = "cuda"  # overridden to "cpu" if cuda unavailable

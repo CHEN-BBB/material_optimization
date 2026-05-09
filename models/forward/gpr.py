@@ -17,12 +17,14 @@ class GPRForwardModel:
     """
 
     def __init__(self):
-        kernel = ConstantKernel(1.0) * RBF(length_scale=10.0) + WhiteKernel(noise_level=0.1)
+        kernel = (ConstantKernel(1.0, (1e-3, 1e6))
+                  * RBF(length_scale=10.0, length_scale_bounds=(1e-2, 1e4))
+                  + WhiteKernel(noise_level=0.1, noise_level_bounds=(1e-10, 1e2)))
         self.gpr_mass = GaussianProcessRegressor(
-            kernel=kernel, n_restarts_optimizer=5, normalize_y=True
+            kernel=kernel, n_restarts_optimizer=10, normalize_y=True
         )
         self.gpr_strength = GaussianProcessRegressor(
-            kernel=kernel, n_restarts_optimizer=5, normalize_y=True
+            kernel=kernel, n_restarts_optimizer=10, normalize_y=True
         )
         self.scaler = StandardScaler()
 

@@ -94,10 +94,14 @@ class MLPTrainer:
         Returns:
             history: dict with training history
         """
+        # Normalize targets so mass (~0.001) and strength (~0.5) contribute equally
+        self.y_mean = np.mean(y_train, axis=0)
+        self.y_std = np.std(y_train, axis=0) + 1e-8
+
         X_train_t = torch.FloatTensor(X_train).to(DEVICE)
-        y_train_t = torch.FloatTensor(y_train).to(DEVICE)
+        y_train_t = torch.FloatTensor((y_train - self.y_mean) / self.y_std).to(DEVICE)
         X_val_t = torch.FloatTensor(X_val).to(DEVICE)
-        y_val_t = torch.FloatTensor(y_val).to(DEVICE)
+        y_val_t = torch.FloatTensor((y_val - self.y_mean) / self.y_std).to(DEVICE)
 
         best_val_loss = float('inf')
         best_state = None
@@ -133,8 +137,11 @@ class MLPTrainer:
         self.model.eval()
         with torch.no_grad():
             X_t = torch.FloatTensor(X).to(DEVICE)
-            pred = self.model(X_t).cpu().numpy()
-        return pred
+            pred_norm = self.model(X_t).cpu().numpy()
+        # Denormalize
+        if hasattr(self, 'y_mean'):
+            return pred_norm * self.y_std + self.y_mean
+        return pred_norm
 
     def get_metrics(self, X_test: np.ndarray, y_test: np.ndarray) -> dict:
         """Compute evaluation metrics on test set."""
@@ -144,9 +151,16 @@ class MLPTrainer:
     def save(self, path: str = None):
         if path is None:
             path = str(MODEL_DIR / "mlp_forward.pt")
-        torch.save(self.model.state_dict(), path)
+        torch.save({
+            'model_state': self.model.state_dict(),
+            'y_mean': self.y_mean,
+            'y_std': self.y_std,
+        }, path)
 
     def load(self, path: str = None):
         if path is None:
             path = str(MODEL_DIR / "mlp_forward.pt")
-        self.model.load_state_dict(torch.load(path, map_location=DEVICE))
+        checkpoint = torch.load(path, map_location=DEVICE)
+        self.model.load_state_dict(checkpoint['model_state'])
+        self.y_mean = checkpoint['y_mean']
+        self.y_std = checkpoint['y_std']

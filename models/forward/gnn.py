@@ -157,12 +157,17 @@ class GNNTrainer:
     def fit(self, X_train: np.ndarray, y_train: np.ndarray,
             X_val: np.ndarray, y_val: np.ndarray,
             n_epochs: int = N_EPOCHS, verbose: bool = True) -> dict:
+        self.y_mean = np.mean(y_train, axis=0)
+        self.y_std = np.std(y_train, axis=0) + 1e-8
+        y_train_norm = (y_train - self.y_mean) / self.y_std
+        y_val_norm = (y_val - self.y_mean) / self.y_std
+
         best_val_loss = float('inf')
         best_state = None
 
         for epoch in range(n_epochs):
-            train_loss = self.train_epoch(X_train, y_train)
-            val_loss, _ = self.evaluate(X_val, y_val)
+            train_loss = self.train_epoch(X_train, y_train_norm)
+            val_loss, _ = self.evaluate(X_val, y_val_norm)
 
             self.train_losses.append(train_loss)
             self.val_losses.append(val_loss)
@@ -187,6 +192,8 @@ class GNNTrainer:
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         _, pred = self.evaluate(X, np.zeros((len(X), 2)))
+        if hasattr(self, 'y_mean'):
+            return pred * self.y_std + self.y_mean
         return pred
 
     def get_metrics(self, X_test: np.ndarray, y_test: np.ndarray) -> dict:
@@ -196,12 +203,19 @@ class GNNTrainer:
     def save(self, path: str = None):
         if path is None:
             path = str(MODEL_DIR / "gnn_forward.pt")
-        torch.save(self.model.state_dict(), path)
+        torch.save({
+            'model_state': self.model.state_dict(),
+            'y_mean': self.y_mean,
+            'y_std': self.y_std,
+        }, path)
 
     def load(self, path: str = None):
         if path is None:
             path = str(MODEL_DIR / "gnn_forward.pt")
-        self.model.load_state_dict(torch.load(path, map_location=DEVICE))
+        checkpoint = torch.load(path, map_location=DEVICE)
+        self.model.load_state_dict(checkpoint['model_state'])
+        self.y_mean = checkpoint['y_mean']
+        self.y_std = checkpoint['y_std']
 
 
 if __name__ == "__main__":

@@ -154,18 +154,23 @@ def plot_latent_space(z: np.ndarray, labels: np.ndarray = None,
 
 
 def plot_property_distribution(properties: np.ndarray, labels: list = None,
-                                 save_path: str = None) -> None:
-    """Plot distribution of mass and strength properties.
+                                 save_path: str = None,
+                                 n_elements: np.ndarray = None,
+                                 rel_density: np.ndarray = None) -> None:
+    """Plot distribution of mass, strength, Gibson-Ashby, and element count.
 
     Args:
         properties: (n, 2) [mass, strength]
         labels: optional list of label arrays for different groups
         save_path: path to save figure
+        n_elements: (n,) array of element counts per sample
+        rel_density: (n,) array of relative density values
     """
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+    fig, axes = plt.subplots(2, 2, figsize=(14, 10))
     names = ['Mass (kg)', 'Compressive Strength (MPa)']
 
-    for i, (ax, name) in enumerate(zip(axes, names)):
+    # --- Top row: mass and strength distributions ---
+    for i, (ax, name) in enumerate(zip(axes[0], names)):
         if labels is not None:
             for j, label_set in enumerate(labels):
                 mask = label_set.astype(bool)
@@ -179,6 +184,58 @@ def plot_property_distribution(properties: np.ndarray, labels: list = None,
         ax.grid(True, alpha=0.3)
         if labels is not None:
             ax.legend()
+
+    # --- Bottom-left: Gibson-Ashby plot (relative density vs strength) ---
+    ax_ga = axes[1, 0]
+    if rel_density is not None:
+        strength = properties[:, 1]
+        mask = strength > 0
+        ax_ga.scatter(rel_density[mask], strength[mask], alpha=0.6, s=30,
+                       c='steelblue', edgecolors='navy', linewidths=0.5)
+
+        # Power-law fit: sigma = C * (rho/rho_s)^n  =>  log(sigma) = log(C) + n*log(rho/rho_s)
+        rd = rel_density[mask]
+        st = strength[mask]
+        valid = (rd > 0) & (st > 0)
+        if np.sum(valid) >= 3:
+            log_rd = np.log10(rd[valid])
+            log_st = np.log10(st[valid])
+            coeffs = np.polyfit(log_rd, log_st, 1)
+            n_exp, log_C = coeffs
+            rd_fit = np.logspace(log_rd.min(), log_rd.max(), 50)
+            st_fit = 10 ** (log_C + n_exp * np.log10(rd_fit))
+            ax_ga.plot(rd_fit, st_fit, 'r--', linewidth=2,
+                        label=f'Fit: $\\sigma \\propto \\bar{{\\rho}}^{{{n_exp:.2f}}}$')
+            ax_ga.legend(fontsize=11)
+
+        ax_ga.set_xlabel('Relative Density ($\\bar{\\rho}$)', fontsize=12)
+        ax_ga.set_ylabel('Compressive Strength (MPa)', fontsize=12)
+        ax_ga.set_title('Gibson-Ashby Plot', fontsize=13)
+        ax_ga.set_xscale('log')
+        ax_ga.set_yscale('log')
+        ax_ga.grid(True, alpha=0.3, which='both')
+    else:
+        ax_ga.text(0.5, 0.5, 'Relative density not available',
+                    ha='center', va='center', transform=ax_ga.transAxes, fontsize=12)
+
+    # --- Bottom-right: element count histogram ---
+    ax_ec = axes[1, 1]
+    if n_elements is not None:
+        n_bins = max(10, int(n_elements.max() - n_elements.min()) + 1)
+        ax_ec.hist(n_elements, bins=n_bins, alpha=0.7, color='steelblue',
+                    edgecolor='navy', linewidth=0.5)
+        ax_ec.axvline(np.mean(n_elements), color='red', linestyle='--',
+                       linewidth=2, label=f'Mean = {np.mean(n_elements):.1f}')
+        ax_ec.axvline(np.median(n_elements), color='orange', linestyle='--',
+                       linewidth=2, label=f'Median = {np.median(n_elements):.0f}')
+        ax_ec.legend(fontsize=11)
+        ax_ec.set_xlabel('Number of Truss Elements', fontsize=12)
+        ax_ec.set_ylabel('Count', fontsize=12)
+        ax_ec.set_title('Element Count Distribution', fontsize=13)
+        ax_ec.grid(True, alpha=0.3)
+    else:
+        ax_ec.text(0.5, 0.5, 'Element count not available',
+                    ha='center', va='center', transform=ax_ec.transAxes, fontsize=12)
 
     plt.tight_layout()
     if save_path:

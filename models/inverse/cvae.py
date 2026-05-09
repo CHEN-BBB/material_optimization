@@ -135,9 +135,16 @@ class CVAETrainer:
     @torch.no_grad()
     def evaluate(self, fp: torch.Tensor, prop: torch.Tensor) -> float:
         self.model.eval()
-        recon, mu, logvar = self.model(fp, prop)
-        loss, _, _ = cvae_loss(recon, fp, mu, logvar, self.beta)
-        return loss.item()
+        total_loss = 0.0
+        n_batches = 0
+        for start in range(0, len(fp), BATCH_SIZE):
+            batch_fp = fp[start:start + BATCH_SIZE]
+            batch_prop = prop[start:start + BATCH_SIZE]
+            recon, mu, logvar = self.model(batch_fp, batch_prop)
+            loss, _, _ = cvae_loss(recon, batch_fp, mu, logvar, self.beta)
+            total_loss += loss.item()
+            n_batches += 1
+        return total_loss / n_batches
 
     def fit(self, fingerprints: np.ndarray, properties: np.ndarray,
             X_val: np.ndarray = None, y_val: np.ndarray = None,

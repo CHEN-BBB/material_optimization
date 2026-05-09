@@ -38,19 +38,45 @@ def plot_training_curves(train_losses: list, val_losses: list = None,
 
 
 def plot_gan_losses(g_losses: list, d_losses: list,
-                     save_path: str = None) -> None:
-    """Plot GAN training losses (generator and discriminator)."""
-    fig, ax = plt.subplots(figsize=(10, 6))
+                     save_path: str = None, extra_losses: dict = None) -> None:
+    """Plot GAN training losses (generator and discriminator).
+
+    Args:
+        g_losses: generator losses
+        d_losses: discriminator losses
+        save_path: path to save figure
+        extra_losses: optional dict of name -> loss_list for constraint losses
+    """
+    has_extra = extra_losses and any(len(v) > 0 for v in extra_losses.values())
+    n_plots = 1 + int(has_extra)
+    fig, axes = plt.subplots(1, n_plots, figsize=(10 * n_plots, 6))
+    if n_plots == 1:
+        axes = [axes]
     epochs = range(1, len(g_losses) + 1)
 
+    # Main G/D losses
+    ax = axes[0]
     ax.plot(epochs, g_losses, 'b-', label='Generator Loss', linewidth=2)
     ax.plot(epochs, d_losses, 'r-', label='Discriminator Loss', linewidth=2)
-
     ax.set_xlabel('Epoch', fontsize=12)
     ax.set_ylabel('Loss', fontsize=12)
     ax.set_title('GAN Training Losses', fontsize=14)
     ax.legend(fontsize=11)
     ax.grid(True, alpha=0.3)
+
+    # Constraint losses
+    if has_extra:
+        ax = axes[1]
+        colors = ['green', 'orange', 'purple', 'brown', 'pink']
+        for i, (name, losses) in enumerate(extra_losses.items()):
+            if len(losses) > 0:
+                ax.plot(epochs, losses, color=colors[i % len(colors)],
+                        label=name, linewidth=2)
+        ax.set_xlabel('Epoch', fontsize=12)
+        ax.set_ylabel('Loss', fontsize=12)
+        ax.set_title('Constraint Losses', fontsize=14)
+        ax.legend(fontsize=11)
+        ax.grid(True, alpha=0.3)
 
     plt.tight_layout()
     if save_path:
@@ -68,7 +94,14 @@ def plot_all_training_curves(histories: dict, save_dir: str = None) -> None:
     for name, hist in histories.items():
         save_path = os.path.join(save_dir, f"{name}_loss.png") if save_dir else None
         if 'g_losses' in hist and 'd_losses' in hist:
-            plot_gan_losses(hist['g_losses'], hist['d_losses'], save_path)
+            # Collect constraint losses for CGAN
+            extra = {}
+            for key in ['strength_losses', 'density_losses', 'connectivity_losses',
+                         'fm_losses', 'clamp_losses']:
+                if key in hist and len(hist[key]) > 0:
+                    extra[key.replace('_losses', '')] = hist[key]
+            plot_gan_losses(hist['g_losses'], hist['d_losses'], save_path,
+                            extra_losses=extra if extra else None)
         else:
             plot_training_curves(
                 hist.get('train_losses', []),
