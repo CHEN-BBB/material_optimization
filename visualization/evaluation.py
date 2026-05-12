@@ -6,40 +6,43 @@ import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def plot_condition_error(predicted, targets, model_name, save_path=None):
-    """Scatter plots of predicted vs target properties."""
-    if predicted is None or len(predicted) == 0:
+def plot_condition_error(predicted, targets, save_path=None):
+    """Scatter plot comparing all models' generated properties vs target.
+
+    Args:
+        predicted: dict mapping model_name -> (n_samples, 2) predicted properties
+        targets: (1, 2) or (n, 2) target properties [mass, strength]
+        save_path: path to save figure
+    """
+    if not predicted:
         return
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 6))
-    names = ['Mass (kg)', 'Compressive Strength (MPa)']
+    fig, ax = plt.subplots(figsize=(10, 8))
 
-    for i, (ax, name) in enumerate(zip(axes, names)):
-        pred = predicted[:, i]
+    model_colors = {'CGAN': '#3498db', 'CVAE': '#e74c3c', 'Diffusion': '#2ecc71'}
+    model_markers = {'CGAN': 'o', 'CVAE': 's', 'Diffusion': '^'}
 
-        if targets is not None:
-            tgt = targets[:, i]
-            ax.scatter(tgt, pred, alpha=0.5, s=20, c='steelblue')
+    for model_name, props in predicted.items():
+        if props is None or len(props) == 0:
+            continue
+        color = model_colors.get(model_name, 'gray')
+        marker = model_markers.get(model_name, 'o')
+        ax.scatter(props[:, 0], props[:, 1], alpha=0.5, s=30,
+                   c=color, marker=marker, label=model_name, edgecolors='white', linewidth=0.5)
 
-            lo = min(tgt.min(), pred.min())
-            hi = max(tgt.max(), pred.max())
-            ax.plot([lo, hi], [lo, hi], 'r--', linewidth=2, label='Perfect')
+    # Target crosshair
+    if targets is not None:
+        tgt_mass = targets[0, 0]
+        tgt_strength = targets[0, 1]
+        ax.axvline(x=tgt_mass, color='red', linestyle='--', linewidth=1.5, alpha=0.7, label='Target')
+        ax.axhline(y=tgt_strength, color='red', linestyle='--', linewidth=1.5, alpha=0.7)
+        ax.scatter([tgt_mass], [tgt_strength], c='red', marker='*', s=200, zorder=5)
 
-            mae_val = np.mean(np.abs(pred - tgt))
-            rmse_val = np.sqrt(np.mean((pred - tgt) ** 2))
-            ax.annotate(f'MAE = {mae_val:.4f}\nRMSE = {rmse_val:.4f}',
-                        xy=(0.05, 0.95), xycoords='axes fraction', fontsize=11,
-                        verticalalignment='top',
-                        bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
-            ax.set_xlabel(f'Target {name}', fontsize=12)
-        else:
-            ax.hist(pred, bins=30, alpha=0.7, color='steelblue')
-            ax.set_xlabel(f'Predicted {name}', fontsize=12)
-
-        ax.set_ylabel(f'Predicted {name}', fontsize=12)
-        ax.set_title(f'{model_name}: {name}', fontsize=13)
-        ax.grid(True, alpha=0.3)
-        ax.legend(fontsize=10)
+    ax.set_xlabel('Mass (kg)', fontsize=13)
+    ax.set_ylabel('Compressive Strength (MPa)', fontsize=13)
+    ax.set_title('Generated Properties vs Target', fontsize=14)
+    ax.legend(fontsize=11)
+    ax.grid(True, alpha=0.3)
 
     plt.tight_layout()
     if save_path:

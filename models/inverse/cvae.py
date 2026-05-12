@@ -11,6 +11,7 @@ import numpy as np
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from config import DEVICE, N_ELEMENTS, LATENT_DIM, BATCH_SIZE, LEARNING_RATE, N_EPOCHS, MODEL_DIR
+from models.inverse.physics_loss import PhysicsLoss
 
 
 class CVAEEncoder(nn.Module):
@@ -105,10 +106,16 @@ class CVAETrainer:
     """Training and inference for CVAE."""
 
     def __init__(self, latent_dim: int = LATENT_DIM, lr: float = LEARNING_RATE,
-                 beta: float = 1.0):
+                 beta: float = 1.0, mlp_path: str = None,
+                 strength_weight: float = 0.0, density_weight: float = 0.0,
+                 connectivity_weight: float = 0.0):
         self.model = CVAE(latent_dim).to(DEVICE)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr)
         self.beta = beta
+        self.strength_weight = strength_weight
+        self.density_weight = density_weight
+        self.connectivity_weight = connectivity_weight
+        self.physics = PhysicsLoss(mlp_path=mlp_path)
         self.train_losses = []
         self.val_losses = []
 
@@ -123,6 +130,15 @@ class CVAETrainer:
             batch_idx = indices[start:start + BATCH_SIZE]
             recon, mu, logvar = self.model(fp[batch_idx], prop[batch_idx])
             loss, _, _ = cvae_loss(recon, fp[batch_idx], mu, logvar, self.beta)
+
+            # Add physics constraint losses
+            phys_loss, _ = self.physics.compute(
+                recon, prop[batch_idx],
+                strength_weight=self.strength_weight,
+                density_weight=self.density_weight,
+                connectivity_weight=self.connectivity_weight,
+            )
+            loss = loss + phys_loss
 
             self.optimizer.zero_grad()
             loss.backward()
@@ -142,6 +158,13 @@ class CVAETrainer:
             batch_prop = prop[start:start + BATCH_SIZE]
             recon, mu, logvar = self.model(batch_fp, batch_prop)
             loss, _, _ = cvae_loss(recon, batch_fp, mu, logvar, self.beta)
+            phys_loss, _ = self.physics.compute(
+                recon, batch_prop,
+                strength_weight=self.strength_weight,
+                density_weight=self.density_weight,
+                connectivity_weight=self.connectivity_weight,
+            )
+            loss = loss + phys_loss
             total_loss += loss.item()
             n_batches += 1
         return total_loss / n_batches

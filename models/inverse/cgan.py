@@ -12,9 +12,8 @@ import numpy as np
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from config import (DEVICE, N_ELEMENTS, LATENT_DIM, BATCH_SIZE,
-                     N_EPOCHS, MODEL_DIR, TRUSS_DIAMETER, DENSITY, CGAN_LR)
-from data.rve import ELEMENT_LENGTHS, N_VERTICES
-from data.fingerprint import _VERT_TO_ELEM
+                     N_EPOCHS, MODEL_DIR, CGAN_LR)
+from models.inverse.physics_loss import PhysicsLoss
 
 
 class Generator(nn.Module):
@@ -115,22 +114,7 @@ class CGANTrainer:
         self.opt_G = torch.optim.Adam(self.G.parameters(), lr=lr, betas=(0.5, 0.999))
         self.opt_D = torch.optim.Adam(self.D.parameters(), lr=lr, betas=(0.5, 0.999))
 
-        # Load frozen MLP for strength prediction loss
-        self.frozen_mlp = None
-        self.mlp_y_mean = None
-        self.mlp_y_std = None
-        if mlp_path is not None:
-            self._load_frozen_mlp(mlp_path)
-
-        # Precompute degree incidence matrix for connectivity loss
-        D_mat = torch.zeros(N_VERTICES, N_ELEMENTS, dtype=torch.float32)
-        for v in range(N_VERTICES):
-            for e in _VERT_TO_ELEM[v]:
-                D_mat[v, e] = 1.0
-        self.degree_matrix = D_mat.to(DEVICE)  # (27, 156)
-
-        # Element lengths tensor for density loss
-        self.element_lengths = torch.FloatTensor(ELEMENT_LENGTHS).to(DEVICE)  # (156,)
+        self.physics = PhysicsLoss(mlp_path=mlp_path)
 
         # Loss logging
         self.g_losses = []
@@ -138,49 +122,6 @@ class CGANTrainer:
         self.strength_losses = []
         self.density_losses = []
         self.connectivity_losses = []
-
-    def _load_frozen_mlp(self, path: str):
-        """Load pre-trained MLP and freeze all parameters."""
-        from models.forward.mlp import MLPRegressor
-        checkpoint = torch.load(path, map_location=DEVICE)
-        mlp = MLPRegressor().to(DEVICE)
-        mlp.load_state_dict(checkpoint['model_state'])
-        mlp.eval()
-        for param in mlp.parameters():
-            param.requires_grad = False
-        self.frozen_mlp = mlp
-        self.mlp_y_mean = torch.FloatTensor(checkpoint['y_mean']).to(DEVICE)
-        self.mlp_y_std = torch.FloatTensor(checkpoint['y_std']).to(DEVICE)
-
-    def _compute_strength_loss(self, fake_fp: torch.Tensor,
-                               properties: torch.Tensor) -> torch.Tensor:
-        """MSE between MLP-predicted strength and target strength."""
-        props_norm = (properties - self.mlp_y_mean) / self.mlp_y_std
-        pred_norm = self.frozen_mlp(fake_fp)
-        return F.mse_loss(pred_norm[:, 1], props_norm[:, 1])
-
-    def _compute_density_loss(self, fake_fp: torch.Tensor,
-                              properties: torch.Tensor) -> torch.Tensor:
-        """Relative L1 between generated total element length and target length.
-
-        mass = total_length * pi/4 * d^2 * rho, so:
-        target_length = target_mass / (pi/4 * d^2 * rho)
-        """
-        import math
-
-        mass_scale = math.pi / 4 * TRUSS_DIAMETER ** 2 * DENSITY  # kg/mm
-        target_length = properties[:, 0] / mass_scale  # (B,) in mm
-
-        mass_proxy = fake_fp @ self.element_lengths  # (B,) total length in mm
-
-        # Relative error: |pred - target| / (|target| + eps)
-        return F.l1_loss(mass_proxy, target_length) / (target_length.abs().mean() + 1e-8)
-
-    def _compute_connectivity_loss(self, fake_fp: torch.Tensor) -> torch.Tensor:
-        """Squared hinge penalty on soft vertex degrees."""
-        degrees = fake_fp @ self.degree_matrix.T
-        penalty = F.relu(1.0 - degrees)
-        return (penalty ** 2).mean()
 
     def train_step(self, real_fp: torch.Tensor, properties: torch.Tensor,
                     n_critic: int = 5, gp_weight: float = 10.0,
@@ -228,31 +169,16 @@ class CGANTrainer:
         g_loss = g_loss + feature_match_weight * fm_loss
         loss_components['feature_match'] = fm_loss.item()
 
-        # Strength constraint
-        if self.frozen_mlp is not None and self.strength_weight > 0:
-            s_loss = self._compute_strength_loss(fake_fp, properties)
-            g_loss = g_loss + self.strength_weight * s_loss
-            loss_components['strength'] = s_loss.item()
-
-        # Density constraint
-        if self.density_weight > 0:
-            d_con = self._compute_density_loss(fake_fp, properties)
-            g_loss = g_loss + self.density_weight * d_con
-            loss_components['density'] = d_con.item()
-
-        # Connectivity constraint
-        if self.connectivity_weight > 0:
-            c_loss = self._compute_connectivity_loss(fake_fp)
-            g_loss = g_loss + self.connectivity_weight * c_loss
-            loss_components['connectivity'] = c_loss.item()
-
-        # Element count clamp penalty (soft bounds [5, 60])
-        n_el = fake_fp.sum(dim=1)
-        lo_penalty = F.relu(5.0 - n_el).mean()
-        hi_penalty = F.relu(n_el - 60.0).mean()
-        clamp_loss = lo_penalty + hi_penalty
-        g_loss = g_loss + 2.0 * clamp_loss
-        loss_components['clamp'] = clamp_loss.item()
+        # Physics constraint losses
+        phys_loss, phys_components = self.physics.compute(
+            fake_fp, properties,
+            strength_weight=self.strength_weight,
+            density_weight=self.density_weight,
+            connectivity_weight=self.connectivity_weight,
+            clamp_weight=2.0,
+        )
+        g_loss = g_loss + phys_loss
+        loss_components.update(phys_components)
 
         g_loss.backward()
         self.opt_G.step()

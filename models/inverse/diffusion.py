@@ -12,6 +12,7 @@ import math
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from config import DEVICE, N_ELEMENTS, LATENT_DIM, BATCH_SIZE, LEARNING_RATE, N_EPOCHS, MODEL_DIR
+from models.inverse.physics_loss import PhysicsLoss
 
 
 class SinusoidalPositionEmbedding(nn.Module):
@@ -196,11 +197,18 @@ class DiffusionScheduler:
 class DiffusionTrainer:
     """Training and inference for conditional diffusion model."""
 
-    def __init__(self, n_timesteps: int = 1000, lr: float = LEARNING_RATE):
+    def __init__(self, n_timesteps: int = 1000, lr: float = LEARNING_RATE,
+                 mlp_path: str = None,
+                 strength_weight: float = 0.0, density_weight: float = 0.0,
+                 connectivity_weight: float = 0.0):
         self.model = ConditionalUNet1D().to(DEVICE)
         self.scheduler_noise = DiffusionScheduler(n_timesteps)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr)
         self.n_timesteps = n_timesteps
+        self.strength_weight = strength_weight
+        self.density_weight = density_weight
+        self.connectivity_weight = connectivity_weight
+        self.physics = PhysicsLoss(mlp_path=mlp_path)
         self.train_losses = []
         self.val_losses = []
 
@@ -219,6 +227,23 @@ class DiffusionTrainer:
             xt, noise = self.scheduler_noise.add_noise(x0, t)
             noise_pred = self.model(xt, t, prop[batch_idx])
             loss = F.mse_loss(noise_pred, noise)
+
+            # Physics constraint losses on predicted x0
+            if any(w > 0 for w in [self.strength_weight, self.density_weight,
+                                    self.connectivity_weight]):
+                alpha_cumprod_t = self.scheduler_noise.alpha_cumprod[t][:, None]
+                pred_x0 = (xt - torch.sqrt(1 - alpha_cumprod_t) * noise_pred) / \
+                          torch.sqrt(alpha_cumprod_t)
+                pred_x0 = torch.clamp(pred_x0, -1, 1)
+                pred_fp = (pred_x0 + 1) / 2  # scale to [0, 1]
+
+                phys_loss, _ = self.physics.compute(
+                    pred_fp, prop[batch_idx],
+                    strength_weight=self.strength_weight,
+                    density_weight=self.density_weight,
+                    connectivity_weight=self.connectivity_weight,
+                )
+                loss = loss + phys_loss
 
             self.optimizer.zero_grad()
             loss.backward()

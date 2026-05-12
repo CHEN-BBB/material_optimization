@@ -355,7 +355,7 @@ class GeneratorEvaluator:
 
     # --- Save ---
 
-    def save_results(self, results, save_dir):
+    def save_results(self, results, save_dir, target_properties=None):
         os.makedirs(save_dir, exist_ok=True)
 
         # Save JSON (exclude raw arrays)
@@ -382,18 +382,27 @@ class GeneratorEvaluator:
             plot_pareto_with_generated
         )
 
+        # Collect all models' predictions for comparison scatter plot
+        all_predicted = {}
+        for model_name, res in results.items():
+            if model_name.startswith('_'):
+                continue
+            ce = res['condition_error']
+            if len(ce['predicted']) > 0:
+                all_predicted[model_name] = ce['predicted']
+
+        if all_predicted:
+            tgt = target_properties if target_properties is not None else self.train_y[:1]
+            plot_condition_error(
+                all_predicted, tgt,
+                os.path.join(save_dir, 'eval_condition_error_comparison.png'))
+
         for model_name, res in results.items():
             if model_name.startswith('_'):
                 continue
             ce = res['condition_error']
             div = res['diversity']
             fea = res['feasibility']
-
-            plot_condition_error(
-                ce['predicted'],
-                np.tile(self.train_y[:1], (len(ce['predicted']), 1)) if len(ce['predicted']) > 0 else None,
-                model_name,
-                os.path.join(save_dir, f'eval_condition_error_{model_name}.png'))
 
             plot_diversity(
                 div['jaccard_distances'], div['hamming_distances'],

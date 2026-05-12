@@ -187,7 +187,13 @@ def cmd_train_inverse(args):
         print("\n" + "=" * 40)
         print("Training CVAE...")
         from models.inverse.cvae import CVAETrainer
-        cvae = CVAETrainer()
+        mlp_path = str(MODEL_DIR / "mlp_forward.pt")
+        cvae = CVAETrainer(
+            mlp_path=mlp_path,
+            strength_weight=args.strength_weight,
+            density_weight=args.density_weight,
+            connectivity_weight=args.connectivity_weight,
+        )
         hist = cvae.fit(X_train, y_train, X_val, y_val,
                          n_epochs=args.epochs, verbose=True)
         cvae.save()
@@ -199,7 +205,12 @@ def cmd_train_inverse(args):
         print("\n" + "=" * 40)
         print("Training Diffusion Model...")
         from models.inverse.diffusion import DiffusionTrainer
-        diff = DiffusionTrainer()
+        diff = DiffusionTrainer(
+            mlp_path=str(MODEL_DIR / "mlp_forward.pt"),
+            strength_weight=args.strength_weight,
+            density_weight=args.density_weight,
+            connectivity_weight=args.connectivity_weight,
+        )
         hist = diff.fit(X_train, y_train, X_val, y_val,
                          n_epochs=args.epochs, verbose=True)
         diff.save()
@@ -279,7 +290,7 @@ def cmd_generate_designs(args):
         evaluator = GeneratorEvaluator()
         results = evaluator.evaluate_all(generated, target)
         evaluator.print_report(results)
-        evaluator.save_results(results, str(VIS_DIR))
+        evaluator.save_results(results, str(VIS_DIR), target_properties=target)
     except FileNotFoundError as e:
         print(f"\n  Evaluation skipped: {e}")
         print("  (Ensure MLP forward model is trained)")
@@ -348,7 +359,7 @@ def cmd_evaluate(args):
         plot_generalization(gen_results.get('_generalization', []),
                             save_path=str(VIS_DIR / "eval_generalization.png"))
 
-    evaluator.save_results(results, str(VIS_DIR))
+    evaluator.save_results(results, str(VIS_DIR), target_properties=target)
     print(f"\n  Results saved to {VIS_DIR}")
 
 
