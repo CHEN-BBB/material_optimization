@@ -63,6 +63,7 @@ def cmd_generate(args):
         max_elements=args.max_elements,
         use_ansys=args.ansys,
         symmetric=args.symmetric,
+        n_workers=args.workers,
         save_path=args.output,
         save_vis=not args.no_vis,
         verbose=True
@@ -413,7 +414,8 @@ def cmd_pipeline(args):
     args_gen = argparse.Namespace(
         n_samples=args.n_samples,
         min_elements=5, max_elements=60,
-        ansys=False, output=None, no_vis=False
+        ansys=False, output=None, no_vis=False,
+        workers=args.workers
     )
     cmd_generate(args_gen)
 
@@ -471,7 +473,7 @@ def main():
     # generate
     p_gen = subparsers.add_parser('generate', help='Generate dataset')
     p_gen.add_argument('--n-samples', type=int, default=DEFAULT_N_SAMPLES)
-    p_gen.add_argument('--min-elements', type=int, default=5)
+    p_gen.add_argument('--min-elements', type=int, default=20)
     p_gen.add_argument('--max-elements', type=int, default=60)
     p_gen.add_argument('--ansys', action='store_true')
     p_gen.add_argument('--output', type=str, default=None)
@@ -479,6 +481,8 @@ def main():
                         help='Skip per-sample visualization')
     p_gen.add_argument('--symmetric', action='store_true',
                         help='Generate symmetric structures (octant + mirror)')
+    p_gen.add_argument('--workers', type=int, default=None,
+                        help='Number of parallel FEA workers (default: all CPUs)')
 
     # train-forward
     p_fwd = subparsers.add_parser('train-forward', help='Train forward models')
@@ -526,6 +530,8 @@ def main():
     p_pipe = subparsers.add_parser('pipeline', help='Run full pipeline')
     p_pipe.add_argument('--n-samples', type=int, default=100)
     p_pipe.add_argument('--epochs', type=int, default=50)
+    p_pipe.add_argument('--workers', type=int, default=None,
+                        help='Number of parallel FEA workers (default: all CPUs)')
 
     args = parser.parse_args()
 

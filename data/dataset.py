@@ -6,14 +6,15 @@ import os
 
 import numpy as np
 import pandas as pd
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import DATA_DIR, VIS_DIR, DEFAULT_N_SAMPLES, TRAIN_RATIO, VAL_RATIO
 from data.rve import N_ELEMENTS
 from data.fingerprint import (random_fingerprint, random_fingerprint_biased,
-                               random_fingerprint_symmetric)
+                               random_fingerprint_symmetric, decode_fingerprint)
 from simulation.compression import run_compression_test
-from simulation.fea import clean_force_displacement
+from simulation.fea import clean_force_displacement, run_fea_batch
 
 
 SIM_VIS_DIR = VIS_DIR / "simulation"
@@ -24,6 +25,7 @@ def generate_dataset(n_samples: int = DEFAULT_N_SAMPLES,
                       max_elements: int = 60,
                       use_ansys: bool = False,
                       symmetric: bool = False,
+                      n_workers: Optional[int] = None,
                       save_path = None,
                       save_vis: bool = True,
                       verbose: bool = True) -> pd.DataFrame:
@@ -34,6 +36,8 @@ def generate_dataset(n_samples: int = DEFAULT_N_SAMPLES,
         min_elements: minimum number of active elements per lattice
         max_elements: maximum number of active elements per lattice
         use_ansys: use ANSYS for FEA
+        symmetric: generate symmetric structures (octant + mirror)
+        n_workers: number of parallel FEA workers (None = auto, 1 = serial)
         save_path: path to save CSV (None = auto)
         save_vis: save 3D visualization and force-displacement curve per sample
         verbose: print progress
@@ -42,10 +46,15 @@ def generate_dataset(n_samples: int = DEFAULT_N_SAMPLES,
         df: DataFrame with fingerprint columns + mass + compressive_strength + source
     """
     sim_name = "ANSYS" if use_ansys else "Python_FEA"
+    # ANSYS cannot run multiple MAPDL instances in parallel
+    parallel = (not use_ansys) and (n_workers is None or n_workers > 1)
 
     if verbose:
         print(f"Generating {n_samples} lattice configurations...")
         print(f"Simulation source: {sim_name}")
+        if parallel:
+            w = n_workers or os.cpu_count() or 4
+            print(f"Parallel mode: {w} workers")
         if symmetric:
             print("Symmetry mode: octant + mirror (3 axial planes)")
 
@@ -60,46 +69,84 @@ def generate_dataset(n_samples: int = DEFAULT_N_SAMPLES,
     sources = []
     all_results = []
 
-    # If using tqdm, wrap the loop
-    try:
-        from tqdm import tqdm
-        pbar = tqdm(total=n_samples, desc="Generating & simulating", unit="sample")
-    except ImportError:
-        pbar = None
-
-    i = 0
-    while i < n_samples:
-        # Generate fingerprint
+    def _gen_one():
         if symmetric:
-            fp = random_fingerprint_symmetric((min_elements, max_elements))
+            return random_fingerprint_symmetric((min_elements, max_elements))
         elif np.random.random() < 0.5:
-            fp = random_fingerprint_biased((min_elements, max_elements))
+            return random_fingerprint_biased((min_elements, max_elements))
         else:
-            fp = random_fingerprint((min_elements, max_elements))
+            return random_fingerprint((min_elements, max_elements))
 
-        # Run single FEA
-        result = run_compression_test(fp, use_ansys=use_ansys)
+    if parallel:
+        # --- Parallel path: batch generate + batch FEA, retry mechanisms ---
+        collected = 0
+        batch_size = max(n_workers or 4, 32)  # oversample to absorb mechanism attrition
 
-        # Skip mechanism structures (zero strength)
-        if result['compressive_strength'] < 1e-6:
-            if pbar:
-                pbar.set_postfix_str(f"sample {i}: mechanism, retrying...")
-            continue
+        try:
+            from tqdm import tqdm
+            pbar = tqdm(total=n_samples, desc="Generating & simulating", unit="sample")
+        except ImportError:
+            pbar = None
 
-        # Accept this sample
-        fingerprints[i] = fp
-        masses[i] = result['mass']
-        strengths[i] = result['compressive_strength']
-        sources.append(result.get('source', 'Unknown'))
-        all_results.append(result)
-        i += 1
+        while collected < n_samples:
+            need = n_samples - collected
+            gen_count = int(need * 1.5) + batch_size  # overshoot ~50%
+            fps = [_gen_one() for _ in range(gen_count)]
+            active_list = [decode_fingerprint(fp) for fp in fps]
+
+            results = run_fea_batch(active_list, use_ansys=use_ansys,
+                                    n_workers=n_workers, verbose=False)
+
+            for fp, result in zip(fps, results):
+                if collected >= n_samples:
+                    break
+                if result['compressive_strength'] < 1e-6:
+                    continue  # skip mechanism
+                fingerprints[collected] = fp
+                masses[collected] = result['mass']
+                strengths[collected] = result['compressive_strength']
+                sources.append(result.get('source', 'Python_FEA'))
+                all_results.append(result)
+                collected += 1
+                if pbar:
+                    pbar.update(1)
+                    pbar.set_postfix_str(
+                        f"strength={result['compressive_strength']:.1f} MPa "
+                        f"({collected}/{n_samples})")
 
         if pbar:
-            pbar.update(1)
-            pbar.set_postfix_str(f"strength={result['compressive_strength']:.1f} MPa")
+            pbar.close()
+    else:
+        # --- Serial path (original logic) ---
+        try:
+            from tqdm import tqdm
+            pbar = tqdm(total=n_samples, desc="Generating & simulating", unit="sample")
+        except ImportError:
+            pbar = None
 
-    if pbar:
-        pbar.close()
+        i = 0
+        while i < n_samples:
+            fp = _gen_one()
+            result = run_compression_test(fp, use_ansys=use_ansys)
+
+            if result['compressive_strength'] < 1e-6:
+                if pbar:
+                    pbar.set_postfix_str(f"sample {i}: mechanism, retrying...")
+                continue
+
+            fingerprints[i] = fp
+            masses[i] = result['mass']
+            strengths[i] = result['compressive_strength']
+            sources.append(result.get('source', 'Unknown'))
+            all_results.append(result)
+            i += 1
+
+            if pbar:
+                pbar.update(1)
+                pbar.set_postfix_str(f"strength={result['compressive_strength']:.1f} MPa")
+
+        if pbar:
+            pbar.close()
 
     # --- Clean force-displacement curves: remove ANSYS numerical spikes ---
     from config import RVE_SIZE

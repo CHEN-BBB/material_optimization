@@ -1,10 +1,11 @@
 """Compression test runner for lattice unit cells."""
 
 import numpy as np
+from typing import Optional
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import TRUSS_DIAMETER
-from simulation.fea import run_fea
+from simulation.fea import run_fea, run_fea_batch
 from data.fingerprint import decode_fingerprint
 
 
@@ -31,13 +32,15 @@ def run_compression_test(fingerprint: np.ndarray,
 def batch_compression(fingerprints: np.ndarray,
                        use_ansys: bool = False,
                        truss_diameter: float = TRUSS_DIAMETER,
+                       n_workers: Optional[int] = None,
                        verbose: bool = True) -> tuple:
-    """Run compression tests on multiple lattice configurations.
+    """Run compression tests on multiple lattice configurations in parallel.
 
     Args:
         fingerprints: (n_samples, N_ELEMENTS) binary array
         use_ansys: use ANSYS if available
         truss_diameter: truss diameter in mm
+        n_workers: number of parallel workers (default: os.cpu_count())
         verbose: print progress
 
     Returns:
@@ -46,27 +49,14 @@ def batch_compression(fingerprints: np.ndarray,
         sources: list of str ('ANSYS' or 'Python_FEA')
         all_results: list of full result dicts (includes force_displacement)
     """
-    try:
-        from tqdm import tqdm
-        iterator = tqdm(range(len(fingerprints)),
-                        desc="FEA simulations", unit="sample",
-                        disable=not verbose)
-    except ImportError:
-        iterator = range(len(fingerprints))
-        if verbose:
-            print("  (install tqdm for progress bar: pip install tqdm)")
-
     n_samples = len(fingerprints)
-    masses = np.zeros(n_samples)
-    strengths = np.zeros(n_samples)
-    sources = []
-    all_results = []
+    active_list = [decode_fingerprint(fp) for fp in fingerprints]
 
-    for i in iterator:
-        result = run_compression_test(fingerprints[i], use_ansys, truss_diameter)
-        masses[i] = result['mass']
-        strengths[i] = result['compressive_strength']
-        sources.append(result.get('source', 'Unknown'))
-        all_results.append(result)
+    all_results = run_fea_batch(active_list, use_ansys, truss_diameter,
+                                n_workers=n_workers, verbose=verbose)
+
+    masses = np.array([r['mass'] for r in all_results])
+    strengths = np.array([r['compressive_strength'] for r in all_results])
+    sources = ['ANSYS' if use_ansys else 'Python_FEA'] * n_samples
 
     return masses, strengths, sources, all_results

@@ -62,11 +62,25 @@ LEARNING_RATE = 1e-3
 CGAN_LR = 1e-4              # lower LR for GAN training stability
 N_EPOCHS = 200
 LATENT_DIM = 64            # latent space dimension for generative models
-DEVICE = "cuda"  # overridden to "cpu" if cuda unavailable
 
-# Try to detect CUDA
-try:
-    import torch
-    DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-except ImportError:
-    DEVICE = "cpu"
+# Lazy device detection — only import torch when first accessed
+_DEVICE = None
+
+def get_device():
+    global _DEVICE
+    if _DEVICE is None:
+        try:
+            import torch
+            _DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+        except ImportError:
+            _DEVICE = "cpu"
+    return _DEVICE
+
+class _DeviceProxy:
+    """Lazy string proxy — avoids importing torch at module load time."""
+    def __str__(self):
+        return get_device()
+    def __eq__(self, other):
+        return str(self) == str(other)
+
+DEVICE = _DeviceProxy()

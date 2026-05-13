@@ -6,9 +6,10 @@ Supports:
 """
 
 import numpy as np
-from typing import Any
+from typing import Any, Optional
 from scipy.sparse import lil_matrix, csr_matrix, eye as speye
 from scipy.sparse.linalg import spsolve
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import (RVE_SIZE, TRUSS_DIAMETER, COMPRESSION_SPEED,
@@ -754,19 +755,21 @@ class PyMAPDLFEA:
 
 
 def run_fea(active_elements: set, use_ansys: bool = False,
-            truss_diameter: float = TRUSS_DIAMETER) -> dict:
+            truss_diameter: float = TRUSS_DIAMETER,
+            port: int = 50053) -> dict:
     """Run FEA simulation on a lattice unit cell.
 
     Args:
         active_elements: set of 1-based element IDs
         use_ansys: if True, try PyMAPDL first, fall back to Python
         truss_diameter: truss element diameter in mm
+        port: MAPDL port number (use different ports for parallel runs)
 
     Returns:
         result: dict with mass, compressive_strength, etc.
     """
     if use_ansys:
-        solver = PyMAPDLFEA(truss_diameter)
+        solver = PyMAPDLFEA(truss_diameter, port=port)
         try:
             if solver.start():
                 solver._setup_material()
@@ -783,6 +786,73 @@ def run_fea(active_elements: set, use_ansys: bool = False,
 
     solver = PythonTrussFEA(truss_diameter)
     return solver.run_compression(active_elements)
+
+
+def _run_fea_worker(args: tuple) -> dict:
+    """Top-level worker function for ProcessPoolExecutor (must be picklable)."""
+    active_elements, use_ansys, truss_diameter, port = args
+    return run_fea(active_elements, use_ansys, truss_diameter, port=port)
+
+
+def run_fea_batch(active_elements_list: list,
+                  use_ansys: bool = False,
+                  truss_diameter: float = TRUSS_DIAMETER,
+                  n_workers: Optional[int] = None,
+                  verbose: bool = True) -> list:
+    """Run FEA on multiple lattice designs in parallel.
+
+    Args:
+        active_elements_list: list of sets, each containing 1-based element IDs
+        use_ansys: if True, try PyMAPDL for each design
+        truss_diameter: truss element diameter in mm
+        n_workers: number of parallel workers (default: os.cpu_count())
+        verbose: print progress
+
+    Returns:
+        results: list of result dicts in the same order as input
+    """
+    n = len(active_elements_list)
+    if n == 0:
+        return []
+
+    # ANSYS cannot run multiple MAPDL instances in parallel (license/resource limits)
+    if use_ansys:
+        n_workers = 1
+
+    if n_workers is None:
+        n_workers = min(os.cpu_count() or 4, n)
+
+    if n_workers <= 1:
+        return [_run_fea_worker((ae, use_ansys, truss_diameter, 50053))
+                for ae in active_elements_list]
+
+    results = [None] * n
+
+    try:
+        from tqdm import tqdm
+        pbar = tqdm(total=n, desc="Parallel FEA", unit="sample",
+                    disable=not verbose)
+    except ImportError:
+        pbar = None
+        if verbose:
+            print(f"  Running {n} FEA simulations with {n_workers} workers...")
+
+    with ProcessPoolExecutor(max_workers=n_workers) as pool:
+        future_to_idx = {
+            pool.submit(_run_fea_worker,
+                        (ae, use_ansys, truss_diameter, 50053 + i)): i
+            for i, ae in enumerate(active_elements_list)
+        }
+        for future in as_completed(future_to_idx):
+            idx = future_to_idx[future]
+            results[idx] = future.result()
+            if pbar is not None:
+                pbar.update(1)
+
+    if pbar is not None:
+        pbar.close()
+
+    return results
 
 
 if __name__ == "__main__":
