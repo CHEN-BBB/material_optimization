@@ -77,11 +77,16 @@ def cmd_train_forward(args):
     df = load_dataset(args.data)
     train_df, val_df, test_df = split_dataset(df)
 
-    X_train, y_train = get_features_targets(train_df)
-    X_val, y_val = get_features_targets(val_df)
-    X_test, y_test = get_features_targets(test_df)
+    use_gf = getattr(args, 'graph_features', False)
+    X_train, y_train = get_features_targets(train_df, use_graph_features=use_gf)
+    X_val, y_val = get_features_targets(val_df, use_graph_features=use_gf)
+    X_test, y_test = get_features_targets(test_df, use_graph_features=use_gf)
 
+    input_dim = X_train.shape[1]
     print(f"Train: {len(train_df)}, Val: {len(val_df)}, Test: {len(test_df)}")
+    if use_gf:
+        from data.dataset import N_GRAPH_FEATURES
+        print(f"Features: {input_dim - N_GRAPH_FEATURES} fingerprint + {N_GRAPH_FEATURES} graph = {input_dim}")
 
     histories = {}
     all_metrics = {}
@@ -91,7 +96,8 @@ def cmd_train_forward(args):
         print("\n" + "=" * 40)
         print("Training MLP...")
         from models.forward.mlp import MLPTrainer
-        mlp = MLPTrainer()
+        mlp = MLPTrainer(input_dim=input_dim,
+                         log_transform_strength=getattr(args, 'log_strength', False))
         hist = mlp.fit(X_train, y_train, X_val, y_val, n_epochs=args.epochs)
         metrics = mlp.get_metrics(X_test, y_test)
         mlp.save()
@@ -400,6 +406,24 @@ def cmd_visualize(args):
                                     n_elements=n_elem,
                                     rel_density=rel_dens)
 
+        # Print strength distribution
+        strength = df['compressive_strength'].values
+        bins = [0, 2, 4, 6, 8, 10, float('inf')]
+        labels = ['0-2', '2-4', '4-6', '6-8', '8-10', '10+']
+        n_total = len(strength)
+        print(f"\nCompressive Strength Distribution (MPa):")
+        print(f"  {'Range':<10} {'Count':>6} {'Percent':>8}")
+        sep = "  " + "-" * 26
+        print(sep)
+        for lo, hi, label in zip(bins, bins[1:], labels):
+            count = int(np.sum((strength >= lo) & (strength < hi)))
+            pct = count / n_total * 100
+            print(f"  {label:<10} {count:>6} {pct:>7.1f}%")
+        print(sep)
+        print(f"  {'Total':<10} {n_total:>6}")
+        print(f"  Mean: {strength.mean():.2f} MPa, Std: {strength.std():.2f} MPa, "
+              f"Max: {strength.max():.2f} MPa")
+
     print("\nVisualization complete. Check output/visualization/")
 
 
@@ -490,6 +514,10 @@ def main():
     p_fwd.add_argument('--models', nargs='+', default=['mlp', 'gpr', 'gnn'],
                         choices=['mlp', 'gpr', 'gnn'])
     p_fwd.add_argument('--epochs', type=int, default=200)
+    p_fwd.add_argument('--graph-features', action='store_true',
+                        help='Append graph features (Maxwell, connected components, etc.) to fingerprint')
+    p_fwd.add_argument('--log-strength', action='store_true',
+                        help='Apply log1p transform to compressive strength target')
 
     # train-inverse
     p_inv = subparsers.add_parser('train-inverse', help='Train inverse models')

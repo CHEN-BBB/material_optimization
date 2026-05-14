@@ -13,11 +13,94 @@ from config import DATA_DIR, VIS_DIR, DEFAULT_N_SAMPLES, TRAIN_RATIO, VAL_RATIO
 from data.rve import N_ELEMENTS
 from data.fingerprint import (random_fingerprint, random_fingerprint_biased,
                                random_fingerprint_symmetric, decode_fingerprint)
+from data.rve import ELEMENTS, N_VERTICES
 from simulation.compression import run_compression_test
 from simulation.fea import clean_force_displacement, run_fea_batch
 
 
 SIM_VIS_DIR = VIS_DIR / "simulation"
+
+# Total possible elements for this RVE (precomputed)
+_TOTAL_ELEMENTS = N_ELEMENTS
+
+
+def compute_graph_features(fingerprint: np.ndarray) -> np.ndarray:
+    """Compute graph-level features from a lattice fingerprint.
+
+    Features (7 total):
+        0. relative_density: n_bars / total_possible_bars
+        1. n_bars: number of active elements
+        2. n_joints: number of connected vertices
+        3. maxwell_number: b - (3j - 6), positive = overconstrained
+        4. n_components: number of connected components
+        5. avg_degree: average node degree (2 * n_bars / n_joints)
+        6. largest_component_ratio: size of largest component / n_joints
+
+    Args:
+        fingerprint: (N_ELEMENTS,) binary array
+
+    Returns:
+        features: (7,) float32 array
+    """
+    active = decode_fingerprint(fingerprint)
+    n_bars = len(active)
+
+    if n_bars == 0:
+        return np.zeros(7, dtype=np.float32)
+
+    # Build adjacency and count joints
+    adj = {}
+    for eid in active:
+        v1, v2 = ELEMENTS[eid - 1]
+        adj.setdefault(v1, []).append(v2)
+        adj.setdefault(v2, []).append(v1)
+
+    joints = set(adj.keys())
+    n_joints = len(joints)
+
+    # Maxwell number
+    maxwell_number = n_bars - (3 * n_joints - 6)
+
+    # Connected components via BFS
+    visited = set()
+    n_components = 0
+    largest_size = 0
+    for node in joints:
+        if node in visited:
+            continue
+        n_components += 1
+        queue = [node]
+        size = 0
+        while queue:
+            cur = queue.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            size += 1
+            for nb in adj.get(cur, []):
+                if nb not in visited:
+                    queue.append(nb)
+        largest_size = max(largest_size, size)
+
+    avg_degree = 2.0 * n_bars / n_joints if n_joints > 0 else 0.0
+    largest_ratio = largest_size / n_joints if n_joints > 0 else 0.0
+
+    return np.array([
+        n_bars / _TOTAL_ELEMENTS,   # relative_density
+        n_bars,
+        n_joints,
+        maxwell_number,
+        n_components,
+        avg_degree,
+        largest_ratio,
+    ], dtype=np.float32)
+
+
+GRAPH_FEATURE_NAMES = [
+    'relative_density', 'n_bars', 'n_joints', 'maxwell_number',
+    'n_components', 'avg_degree', 'largest_component_ratio',
+]
+N_GRAPH_FEATURES = len(GRAPH_FEATURE_NAMES)
 
 
 def generate_dataset(n_samples: int = DEFAULT_N_SAMPLES,
@@ -374,16 +457,29 @@ def split_dataset(df: pd.DataFrame,
     return df.iloc[train_idx], df.iloc[val_idx], df.iloc[test_idx]
 
 
-def get_features_targets(df: pd.DataFrame) -> tuple:
+def get_features_targets(df: pd.DataFrame,
+                          use_graph_features: bool = False) -> tuple:
     """Extract features (fingerprints) and targets (mass, strength) from DataFrame.
 
+    Args:
+        df: DataFrame with elem_* columns + mass + compressive_strength
+        use_graph_features: if True, append 7 graph-level features to fingerprint
+
     Returns:
-        X: (n_samples, N_ELEMENTS) fingerprint array
+        X: (n_samples, N_ELEMENTS) or (n_samples, N_ELEMENTS + 7) array
         y: (n_samples, 2) array of [mass, compressive_strength]
     """
     fp_cols = [f"elem_{i+1}" for i in range(N_ELEMENTS)]
     X = df[fp_cols].values.astype(np.float32)
     y = df[['mass', 'compressive_strength']].values.astype(np.float32)
+
+    if use_graph_features:
+        graph_feats = np.array([
+            compute_graph_features(df[fp_cols].iloc[i].to_numpy())
+            for i in range(len(df))
+        ], dtype=np.float32)
+        X = np.hstack([X, graph_feats])
+
     return X, y
 
 

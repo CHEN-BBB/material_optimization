@@ -81,7 +81,9 @@ if HAS_PYG:
     def fingerprint_to_graph(fingerprint: np.ndarray) -> Data:
         """Convert a lattice fingerprint to a PyTorch Geometric Data object."""
         x = torch.FloatTensor(VERTICES)
-        active_indices = np.where(fingerprint > 0.5)[0]
+        # Only use the element-level part (ignore appended graph features)
+        fp_elements = fingerprint[:N_ELEMENTS]
+        active_indices = np.where(fp_elements > 0.5)[0]
         if len(active_indices) == 0:
             edge_index = torch.LongTensor([[0], [0]])
         else:

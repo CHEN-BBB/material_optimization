@@ -41,7 +41,8 @@ class MLPRegressor(nn.Module):
 class MLPTrainer:
     """Training and evaluation for MLP forward model."""
 
-    def __init__(self, input_dim: int = N_ELEMENTS, lr: float = LEARNING_RATE):
+    def __init__(self, input_dim: int = N_ELEMENTS, lr: float = LEARNING_RATE,
+                 log_transform_strength: bool = False):
         self.model = MLPRegressor(input_dim).to(DEVICE)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr)
         self.scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -50,6 +51,7 @@ class MLPTrainer:
         self.criterion = nn.MSELoss()
         self.train_losses = []
         self.val_losses = []
+        self.log_transform_strength = log_transform_strength
 
     def train_epoch(self, X_train: torch.Tensor, y_train: torch.Tensor) -> float:
         self.model.train()
@@ -95,13 +97,20 @@ class MLPTrainer:
             history: dict with training history
         """
         # Normalize targets so mass (~0.001) and strength (~0.5) contribute equally
-        self.y_mean = np.mean(y_train, axis=0)
-        self.y_std = np.std(y_train, axis=0) + 1e-8
+        y_train_t = y_train.copy()
+        if self.log_transform_strength:
+            y_train_t[:, 1] = np.log1p(y_train_t[:, 1])
+        self.y_mean = np.mean(y_train_t, axis=0)
+        self.y_std = np.std(y_train_t, axis=0) + 1e-8
+        y_train = y_train_t
 
         X_train_t = torch.FloatTensor(X_train).to(DEVICE)
         y_train_t = torch.FloatTensor((y_train - self.y_mean) / self.y_std).to(DEVICE)
         X_val_t = torch.FloatTensor(X_val).to(DEVICE)
-        y_val_t = torch.FloatTensor((y_val - self.y_mean) / self.y_std).to(DEVICE)
+        y_val_t = y_val.copy()
+        if self.log_transform_strength:
+            y_val_t[:, 1] = np.log1p(y_val_t[:, 1])
+        y_val_t = torch.FloatTensor((y_val_t - self.y_mean) / self.y_std).to(DEVICE)
 
         best_val_loss = float('inf')
         best_state = None
@@ -140,7 +149,10 @@ class MLPTrainer:
             pred_norm = self.model(X_t).cpu().numpy()
         # Denormalize
         if hasattr(self, 'y_mean'):
-            return pred_norm * self.y_std + self.y_mean
+            pred = pred_norm * self.y_std + self.y_mean
+            if self.log_transform_strength:
+                pred[:, 1] = np.expm1(pred[:, 1])
+            return pred
         return pred_norm
 
     def get_metrics(self, X_test: np.ndarray, y_test: np.ndarray) -> dict:

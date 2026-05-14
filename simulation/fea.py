@@ -287,6 +287,9 @@ class PythonTrussFEA:
         force_dropped = False
         collapse_step = n_substeps
         collapse_ratio = 0.6
+        peak_window = 5           # look-ahead steps for local maximum
+        smooth_window = 3         # rolling average for noise filtering
+        recent_forces = []        # force history for smoothing and peak detection
 
         def _build_submatrices():
             K = self.assemble_stiffness(active_elements, damage)
@@ -314,7 +317,7 @@ class PythonTrussFEA:
             u_full[p_idx] += du_p
 
             reaction_vec = K_pf.dot(u_full[f_idx]) + K_pp.dot(u_full[p_idx])
-            reaction_force = np.sum(np.abs(reaction_vec))
+            reaction_force = abs(np.sum(reaction_vec))
 
             if step == 1 and reaction_force < 1e-6:
                 break
@@ -334,25 +337,42 @@ class PythonTrussFEA:
                     new_damage = True
                     continue
 
-                # Material damage: gradual degradation
+                # Material damage: gradual degradation (scaled by step size)
                 if abs_stress >= COMPRESSIVE_STRENGTH:
                     old_d = damage.get(eid, 0.0)
-                    new_d = min(1.0, old_d + 0.1)
+                    delta_d = 0.1 * (N_SUBSTEPS / n_substeps)
+                    new_d = min(1.0, old_d + delta_d)
                     if new_d > old_d + 1e-6:
                         damage[eid] = new_d
                         new_damage = True
 
             force_disp.append((step * delta_u, reaction_force))
 
-            # Detect first peak
-            if not force_dropped and reaction_force < prev_force - 1e-6:
-                force_dropped = True
-                first_peak_force = prev_force
-                first_peak_step = step - 1
+            # Track force history for smoothing
+            recent_forces.append(reaction_force)
+            if len(recent_forces) > peak_window + smooth_window:
+                recent_forces.pop(0)
 
-            if not force_dropped and reaction_force > first_peak_force:
-                first_peak_force = reaction_force
-                first_peak_step = step
+            # Smoothed force for peak detection (reduces numerical noise)
+            if len(recent_forces) >= smooth_window:
+                f_smooth = np.mean(recent_forces[-smooth_window:])
+            else:
+                f_smooth = reaction_force
+
+            # Detect first peak via local maximum (sliding window)
+            if not force_dropped:
+                if len(recent_forces) >= peak_window + 1:
+                    # Current smoothed force < max of previous peak_window steps
+                    recent_smooth = [np.mean(recent_forces[max(0,j-smooth_window+1):j+1])
+                                     for j in range(len(recent_forces)-1)]
+                    local_max = max(recent_smooth[-peak_window:]) if recent_smooth else 0.0
+                    if f_smooth < local_max * 0.995:  # 0.5% drop from local max
+                        force_dropped = True
+                        first_peak_force = local_max
+                        first_peak_step = step - peak_window
+                elif f_smooth > first_peak_force:
+                    first_peak_force = f_smooth
+                    first_peak_step = step
 
             prev_force = reaction_force
 
@@ -367,10 +387,20 @@ class PythonTrussFEA:
                     break
 
             # Stop on non-physical force spike (numerical instability)
-            if len(force_disp) >= 2:
-                prev_f = force_disp[-2][1]
-                if prev_f > 100 and reaction_force > prev_f * 3:
-                    force_disp.pop()  # remove the spike
+            if len(force_disp) >= 5:
+                recent = [f for _, f in force_disp[-6:-1]]
+                mean_f = np.mean(recent)
+                std_f = np.std(recent)
+                if std_f > 1.0:
+                    z = abs(reaction_force - mean_f) / std_f
+                    if z > 6.0:
+                        force_disp.pop()
+                        break
+                elif mean_f > 1.0 and reaction_force > mean_f * 8.0:
+                    force_disp.pop()
+                    break
+                if mean_f > 100.0 and reaction_force < mean_f * 0.05:
+                    force_disp.pop()
                     break
 
         collapsed = collapse_step < n_substeps
@@ -555,6 +585,9 @@ class PyMAPDLFEA:
         force_dropped = False
         collapse_step = n_substeps
         collapse_ratio = 0.6
+        peak_window = 5
+        smooth_window = 3
+        recent_forces = []
         force_disp = []
 
         # Global solver settings (set once before the loop)
@@ -628,15 +661,30 @@ class PyMAPDLFEA:
                     force_disp.pop()
                     break
 
-            # Detect first peak: force increased then starts dropping
-            if not force_dropped and reaction_force < prev_force - 1e-6:
-                force_dropped = True
-                first_peak_force = prev_force
-                first_peak_step = step - 1
+            # Track force history for smoothing
+            recent_forces.append(reaction_force)
+            if len(recent_forces) > peak_window + smooth_window:
+                recent_forces.pop(0)
 
-            if not force_dropped and reaction_force > first_peak_force:
-                first_peak_force = reaction_force
-                first_peak_step = step
+            # Smoothed force for peak detection
+            if len(recent_forces) >= smooth_window:
+                f_smooth = np.mean(recent_forces[-smooth_window:])
+            else:
+                f_smooth = reaction_force
+
+            # Detect first peak via local maximum (sliding window)
+            if not force_dropped:
+                if len(recent_forces) >= peak_window + 1:
+                    recent_smooth = [np.mean(recent_forces[max(0,j-smooth_window+1):j+1])
+                                     for j in range(len(recent_forces)-1)]
+                    local_max = max(recent_smooth[-peak_window:]) if recent_smooth else 0.0
+                    if f_smooth < local_max * 0.995:
+                        force_dropped = True
+                        first_peak_force = local_max
+                        first_peak_step = step - peak_window
+                elif f_smooth > first_peak_force:
+                    first_peak_force = f_smooth
+                    first_peak_step = step
 
             prev_force = reaction_force
 
